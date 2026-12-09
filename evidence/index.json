@@ -1,1 +1,105 @@
-{"schema":"evidence/v1","evidence":[]}
+{
+  "schema": "evidence/v1",
+  "generated_utc": "2026-12-09T14:33:00Z",
+  "evidence": [
+    {
+      "id": "LAN-001",
+      "control_id": "R1 tunnel only",
+      "environment": "AWS us-east-2, t3.micro, run 48322922202",
+      "timestamp_utc": "2026-12-09T14:33:00Z",
+      "command": "gh workflow run rehearsal.yml -f mode=rehearse",
+      "expected": "app answers through WireGuard only",
+      "observed": "HTTP 200 via 10.66.0.1; public IP :8080 no answer",
+      "status": "PASS",
+      "limitations": "Single client (the runner)."
+    },
+    {
+      "id": "LAN-002",
+      "control_id": "R2 no SSH",
+      "environment": "AWS us-east-2, t3.micro, run 48322922202",
+      "timestamp_utc": "2026-12-09T14:33:00Z",
+      "command": "gh workflow run rehearsal.yml -f mode=rehearse",
+      "expected": "port 22 closed; admin through SSM",
+      "observed": "port 22 closed; all commands via SSM Run Command",
+      "status": "PASS",
+      "limitations": "Session Manager shell not exercised interactively."
+    },
+    {
+      "id": "LAN-003",
+      "control_id": "R3 IMDSv2",
+      "environment": "AWS us-east-2, t3.micro, run 48322922202",
+      "timestamp_utc": "2026-12-09T14:33:00Z",
+      "command": "gh workflow run rehearsal.yml -f mode=rehearse",
+      "expected": "IMDSv1 request refused",
+      "observed": "401 on IMDSv1",
+      "status": "PASS",
+      "limitations": "Checked from the instance itself."
+    },
+    {
+      "id": "LAN-004",
+      "control_id": "R4 S3 guardrails",
+      "environment": "AWS us-east-2, t3.micro, run 48322922202",
+      "timestamp_utc": "2026-12-09T14:33:00Z",
+      "command": "gh workflow run rehearsal.yml -f mode=rehearse",
+      "expected": "non-KMS upload and plain HTTP denied; Block Public Access on",
+      "observed": "both denied by bucket policy; BPA 4/4 true",
+      "status": "PASS",
+      "limitations": ""
+    },
+    {
+      "id": "LAN-005",
+      "control_id": "R5 observability",
+      "environment": "AWS us-east-2, t3.micro, run 48322922202",
+      "timestamp_utc": "2026-12-09T14:33:00Z",
+      "command": "gh workflow run rehearsal.yml -f mode=rehearse",
+      "expected": "agent metrics and app logs arrive; app alarm reaches OK",
+      "observed": "alarm OK after 63 s; memory datapoints present; 4 health requests in CloudWatch Logs",
+      "status": "PASS",
+      "limitations": "Memory datapoint count low because the window opened at boot."
+    },
+    {
+      "id": "LAN-006",
+      "control_id": "R5 outage drill",
+      "environment": "AWS us-east-2, t3.micro, run 48322922202",
+      "timestamp_utc": "2026-12-09T14:33:00Z",
+      "command": "gh workflow run rehearsal.yml -f mode=rehearse",
+      "expected": "app stop raises the alarm; restart clears it",
+      "observed": "stop -> ALARM in 118 s, start -> OK in 118 s; health 000 while down; history recorded",
+      "status": "PASS",
+      "limitations": "60 s period x 2 evaluations; times include CloudWatch evaluation lag."
+    },
+    {
+      "id": "LAN-007",
+      "control_id": "R6 backup/restore",
+      "environment": "AWS us-east-2, t3.micro, run 48322922202",
+      "timestamp_utc": "2026-12-09T14:33:00Z",
+      "command": "gh workflow run rehearsal.yml -f mode=rehearse",
+      "expected": "SSE-KMS backup restores byte-identical",
+      "observed": "aws:kms object, sha256 match, diff -r identical, 2 object versions",
+      "status": "PASS",
+      "limitations": "Restore to the same instance; 50 synthetic records."
+    },
+    {
+      "id": "LAN-008",
+      "control_id": "R1 flow logs",
+      "environment": "AWS us-east-2, t3.micro, run 48322922202",
+      "timestamp_utc": "2026-12-09T14:33:00Z",
+      "command": "gh workflow run rehearsal.yml -f mode=rehearse",
+      "expected": "rejected probes visible",
+      "observed": "137 REJECT records in the flow-log group",
+      "status": "PASS",
+      "limitations": "Best effort, not gated."
+    },
+    {
+      "id": "LAN-009",
+      "control_id": "R7 teardown",
+      "environment": "AWS us-east-2, t3.micro, run 48322922202",
+      "timestamp_utc": "2026-12-09T14:33:00Z",
+      "command": "gh workflow run rehearsal.yml -f mode=rehearse",
+      "expected": "nothing left after destroy",
+      "observed": "33 resources destroyed; 0 instances, VPCs, volumes, buckets, log groups, alarms, IAM roles",
+      "status": "PASS",
+      "limitations": ""
+    }
+  ]
+}

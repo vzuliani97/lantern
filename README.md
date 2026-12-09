@@ -22,8 +22,15 @@ their alternatives and costs, a Well-Architected checklist, and how each require
 | Backups restore | SSE-KMS object, checksum verified, every file identical after restore; non-KMS and plain-HTTP requests denied |
 | Nothing left behind | EC2, VPC, EBS, S3, CloudWatch Logs, alarms and IAM each checked after destroy |
 
-Results: see [evidence](evidence/index.json) and the latest
-[rehearsal run](https://github.com/vzuliani97/lantern/actions/workflows/rehearsal.yml).
+## Latest result (2026-12-09, [run 48322922202](https://github.com/vzuliani97/lantern/actions/runs/48322922202))
+
+- Apply to ready in about 2 minutes; every check above passed.
+- Outage drill: app stopped → alarm in 118 s; app started → OK in 118 s (60 s period, 2 evaluations).
+- Backup: SSE-KMS object, checksum match, restored files identical.
+- 137 rejected probes in the VPC flow logs.
+- Destroy: 33 resources removed, 0 leftovers across EC2, VPC, EBS, S3, Logs, alarms and IAM.
+
+Each item is in [evidence/index.json](evidence/index.json) with its limitations.
 
 ## Layout
 

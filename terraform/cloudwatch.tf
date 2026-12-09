@@ -103,14 +103,33 @@ resource "aws_cloudwatch_metric_alarm" "backup_failed" {
   alarm_actions       = [aws_sns_topic.alarms.arn]
 }
 
+locals {
+  pid_metric  = ["Lantern", "procstat_lookup_pid_count", "InstanceId", aws_instance.node.id, "pattern", "lantern_app.py", "pid_finder", "native", { stat = "Minimum" }]
+  disk_metric = ["Lantern", "disk_used_percent", "InstanceId", aws_instance.node.id, "path", "/", "fstype", "xfs", { stat = "Maximum" }]
+  dashboard_alarms = [
+    aws_cloudwatch_metric_alarm.app_down.arn,
+    aws_cloudwatch_metric_alarm.disk.arn,
+    aws_cloudwatch_metric_alarm.memory.arn,
+    aws_cloudwatch_metric_alarm.backup_failed.arn,
+    aws_cloudwatch_metric_alarm.system_recover.arn,
+  ]
+}
+
 resource "aws_cloudwatch_dashboard" "this" {
   dashboard_name = var.name
   dashboard_body = jsonencode({
     widgets = [
       {
-        type = "metric", x = 0, y = 0, width = 12, height = 6
+        type   = "metric"
+        x      = 0
+        y      = 0
+        width  = 12
+        height = 6
         properties = {
-          title  = "CPU and memory", region = var.region, stat = "Average", period = 60
+          title  = "CPU and memory"
+          region = var.region
+          stat   = "Average"
+          period = 60
           metrics = [
             ["AWS/EC2", "CPUUtilization", "InstanceId", aws_instance.node.id],
             ["Lantern", "mem_used_percent", "InstanceId", aws_instance.node.id],
@@ -118,30 +137,38 @@ resource "aws_cloudwatch_dashboard" "this" {
         }
       },
       {
-        type = "metric", x = 12, y = 0, width = 12, height = 6
+        type   = "metric"
+        x      = 12
+        y      = 0
+        width  = 12
+        height = 6
         properties = {
-          title  = "App process and root disk", region = var.region, period = 60
-          metrics = [
-            ["Lantern", "procstat_lookup_pid_count", "InstanceId", aws_instance.node.id, "pattern", "lantern_app.py", "pid_finder", "native", { stat = "Minimum" }],
-            ["Lantern", "disk_used_percent", "InstanceId", aws_instance.node.id, "path", "/", "fstype", "xfs", { stat = "Maximum" }],
-          ]
+          title   = "App process and root disk"
+          region  = var.region
+          period  = 60
+          metrics = [local.pid_metric, local.disk_metric]
         }
       },
       {
-        type = "alarm", x = 0, y = 6, width = 24, height = 3
+        type   = "alarm"
+        x      = 0
+        y      = 6
+        width  = 24
+        height = 3
         properties = {
-          title = "Alarms"
-          alarms = [
-            aws_cloudwatch_metric_alarm.app_down.arn, aws_cloudwatch_metric_alarm.disk.arn,
-            aws_cloudwatch_metric_alarm.memory.arn, aws_cloudwatch_metric_alarm.backup_failed.arn,
-            aws_cloudwatch_metric_alarm.system_recover.arn,
-          ]
+          title  = "Alarms"
+          alarms = local.dashboard_alarms
         }
       },
       {
-        type = "log", x = 0, y = 9, width = 24, height = 6
+        type   = "log"
+        x      = 0
+        y      = 9
+        width  = 24
+        height = 6
         properties = {
-          title  = "App log", region = var.region
+          title  = "App log"
+          region = var.region
           query  = "SOURCE '${aws_cloudwatch_log_group.app.name}' | fields @timestamp, @message | sort @timestamp desc | limit 50"
           view   = "table"
         }

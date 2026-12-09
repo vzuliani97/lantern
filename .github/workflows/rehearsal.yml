@@ -149,8 +149,12 @@ jobs:
           mem=$(aws cloudwatch get-metric-statistics --namespace Lantern --metric-name mem_used_percent \
             --dimensions Name=InstanceId,Value="$INSTANCE_ID" --start-time "$begin" --end-time "$end" \
             --period 60 --statistics Average --query 'length(Datapoints)' --output text)
-          logs=$(aws logs filter-log-events --log-group-name "$APP_LOG_GROUP" --filter-pattern '"GET /health"' \
-            --query 'length(events)' --output text)
+          # filter-log-events pages its results and prints one count per page, so add them up.
+          for _ in $(seq 1 12); do
+            logs=$(aws logs filter-log-events --log-group-name "$APP_LOG_GROUP" --filter-pattern '"GET /health"' \
+              --query 'length(events)' --output text | awk '{s+=$1} END {print s+0}')
+            [ "$logs" -ge 1 ] && break; sleep 10
+          done
           echo "{\"mem_datapoints_15min\": $mem, \"app_log_health_requests\": $logs}" | tee reports/cloudwatch.json
           test "$mem" -ge 1 && test "$logs" -ge 1
 

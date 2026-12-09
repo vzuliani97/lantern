@@ -1,0 +1,66 @@
+#cloud-config
+# Amazon Linux 2023: WireGuard server, the Lantern app bound to the tunnel address, the CloudWatch agent and an
+# hourly S3 backup. No SSH key exists; administration is SSM Session Manager.
+package_update: true
+packages:
+  - wireguard-tools
+  - amazon-cloudwatch-agent
+
+write_files:
+  - path: /etc/lantern/bucket
+    content: ${bucket}
+  - path: /opt/lantern/lantern_app.py
+    permissions: "0644"
+    content: |
+      ${indent(6, app_py)}
+  - path: /usr/local/bin/lantern-backup
+    permissions: "0755"
+    content: |
+      ${indent(6, backup_sh)}
+  - path: /opt/aws/amazon-cloudwatch-agent/etc/lantern.json
+    content: |
+      ${indent(6, replace(agent_json, "__LOG_GROUP__", log_group))}
+  - path: /etc/systemd/system/lantern-app.service
+    content: |
+      [Unit]
+      Description=Lantern app (tunnel only)
+      After=wg-quick@wg0.service
+      Requires=wg-quick@wg0.service
+      [Service]
+      User=lantern
+      ExecStart=/usr/bin/python3 /opt/lantern/lantern_app.py
+      Restart=on-failure
+      NoNewPrivileges=true
+      ProtectSystem=strict
+      ProtectHome=true
+      PrivateTmp=true
+      ReadWritePaths=/var/lib/lantern /var/log/lantern
+      [Install]
+      WantedBy=multi-user.target
+  - path: /etc/systemd/system/lantern-backup.service
+    content: |
+      [Unit]
+      Description=Lantern backup to S3
+      [Service]
+      Type=oneshot
+      ExecStart=/usr/local/bin/lantern-backup
+  - path: /etc/systemd/system/lantern-backup.timer
+    content: |
+      [Unit]
+      Description=Hourly Lantern backup
+      [Timer]
+      OnCalendar=hourly
+      Persistent=true
+      [Install]
+      WantedBy=timers.target
+
+runcmd:
+  - useradd --system --no-create-home --shell /sbin/nologin lantern
+  - install -d -o lantern -g lantern -m 0750 /var/lib/lantern /var/log/lantern
+  - install -d -m 0700 /etc/wireguard
+  - sh -c 'umask 077; wg genkey > /etc/wireguard/server.key; wg pubkey < /etc/wireguard/server.key > /etc/wireguard/server.pub'
+  - sh -c 'printf "[Interface]\nAddress = 10.66.0.1/24\nListenPort = ${vpn_port}\nPostUp = wg set %%i private-key /etc/wireguard/server.key\n" > /etc/wireguard/wg0.conf; chmod 600 /etc/wireguard/wg0.conf'
+  - systemctl daemon-reload
+  - systemctl enable --now wg-quick@wg0 lantern-app lantern-backup.timer
+  - /opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl -a fetch-config -m ec2 -s -c file:/opt/aws/amazon-cloudwatch-agent/etc/lantern.json
+  - touch /var/lib/cloud/instance/lantern-ready

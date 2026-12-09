@@ -1,0 +1,37 @@
+# Lantern
+
+[![ci](https://github.com/vzuliani97/lantern/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/vzuliani97/lantern/actions/workflows/ci.yml)
+
+An internal service on **EC2** that the internet cannot reach: clients come in through a **WireGuard VPN**, operators
+through **SSM** (no SSH, no bastion). The service is watched by **CloudWatch** agent metrics, logs, alarms and a
+dashboard, and backed up to **S3** with versioning, KMS, a lifecycle policy and a TLS-only bucket policy. Everything is
+**Terraform**, and one workflow run builds it, tests it, runs an outage drill and destroys it. Personal portfolio
+project.
+
+**Read first:** [docs/architecture.md](docs/architecture.md) covers the requirements, the design, the decisions with
+their alternatives and costs, a Well-Architected checklist, and how each requirement is tested.
+
+## What the rehearsal proves
+
+| Requirement | Check |
+|---|---|
+| Only reachable through the tunnel | HTTP 200 via the tunnel; nothing on the public IP; flow logs show the rejects |
+| No SSH | port 22 closed; all configuration through SSM Run Command |
+| No IMDSv1 | an IMDSv1 request from the instance returns 401 |
+| Outage is noticed | app stopped → time to alarm, app started → time to OK, both measured |
+| Backups restore | SSE-KMS object, checksum verified, every file identical after restore; non-KMS and plain-HTTP requests denied |
+| Nothing left behind | EC2, VPC, EBS, S3, CloudWatch Logs, alarms and IAM each checked after destroy |
+
+Results: see [evidence](evidence/index.json) and the latest
+[rehearsal run](https://github.com/vzuliani97/lantern/actions/workflows/rehearsal.yml).
+
+## Layout
+
+```
+terraform/   VPC, security group, flow logs, EC2 (IMDSv2, encrypted gp3, no key), IAM, S3, CloudWatch
+instance/    cloud-init, the app (Python stdlib, bound to the tunnel), backup script, CloudWatch agent config
+scripts/     ssm-run.sh: run a command on the instance through SSM and return its output
+.github/     ci.yml (tests, shellcheck, terraform validate, Checkov, Gitleaks); rehearsal.yml (the AWS run)
+```
+
+AI-assisted implementation (Claude); design decisions and runs reviewed by the author. MIT licensed.

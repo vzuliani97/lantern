@@ -1,0 +1,21 @@
+{
+  "agent": { "metrics_collection_interval": 60, "omit_hostname": true },
+  "metrics": {
+    "namespace": "Lantern",
+    "append_dimensions": { "InstanceId": "${aws:InstanceId}" },
+    "metrics_collected": {
+      "mem": { "measurement": ["mem_used_percent"] },
+      "disk": { "resources": ["/"], "measurement": ["disk_used_percent"], "drop_device": true },
+      "procstat": [ { "pattern": "lantern_app.py", "measurement": ["pid_count"] } ]
+    }
+  },
+  "logs": {
+    "logs_collected": {
+      "files": {
+        "collect_list": [
+          { "file_path": "/var/log/lantern/app.log", "log_group_name": "__LOG_GROUP__", "log_stream_name": "{instance_id}/app" }
+        ]
+      }
+    }
+  }
+}

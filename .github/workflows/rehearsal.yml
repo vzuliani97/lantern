@@ -1,0 +1,290 @@
+name: rehearsal
+
+# Manual only. Creates the Lantern stack in the sandbox account, joins its WireGuard VPN from the runner, checks
+# exposure, IMDSv2, CloudWatch metrics/logs/alarms and an S3 backup/restore, runs an outage drill, then destroys
+# everything and fails if anything tagged Project=lantern is left. About 20 minutes of a t3.micro.
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: rehearse (create, test, destroy) or destroy-only (clean up after an interrupted run)
+        type: choice
+        options: [rehearse, destroy-only]
+        default: rehearse
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aws-sandbox
+  cancel-in-progress: false
+
+env:
+  TF_DIR: terraform
+
+jobs:
+  lantern:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: aws-sandbox
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      TF_VAR_region: ${{ vars.AWS_REGION }}
+      TF_VAR_permissions_boundary_arn: ${{ vars.PERMISSIONS_BOUNDARY_ARN }}
+      TF_VAR_run_id: ${{ github.run_id }}
+      TF_IN_AUTOMATION: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with: { terraform_version: 1.16.7, terraform_wrapper: false }
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }} # a secret so the log masks the account ID
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: lantern-${{ github.run_id }}
+          mask-aws-account-id: true
+      - run: mkdir -p reports
+
+      - name: Terraform init (state in the sandbox bucket)
+        working-directory: ${{ env.TF_DIR }}
+        run: |
+          terraform init -input=false \
+            -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}" \
+            -backend-config="key=lantern/terraform.tfstate" \
+            -backend-config="region=$AWS_REGION"
+
+      - name: Apply (WireGuard open to this runner only)
+        if: inputs.mode == 'rehearse'
+        working-directory: ${{ env.TF_DIR }}
+        run: |
+          ip=$(curl -fsS https://checkip.amazonaws.com | tr -d '[:space:]')
+          echo "::add-mask::$ip"
+          echo "TF_VAR_vpn_client_cidrs=[\"$ip/32\"]" >> "$GITHUB_ENV"
+          echo "TF_VAR_expires_at=$(date -u -d '+1 day' +%F)" >> "$GITHUB_ENV"
+          TF_VAR_expires_at=$(date -u -d '+1 day' +%F)
+          export TF_VAR_vpn_client_cidrs="[\"$ip/32\"]" TF_VAR_expires_at
+          start=$SECONDS
+          terraform apply -input=false -auto-approve -no-color > ../reports/terraform-apply.log
+          echo "APPLY_SECONDS=$(( SECONDS - start ))" >> "$GITHUB_ENV"
+          tail -1 ../reports/terraform-apply.log
+          for o in instance_id public_ip bucket app_log_group alarm_app_down; do
+            echo "${o^^}=$(terraform output -raw "$o")" >> "$GITHUB_ENV"
+          done
+          echo "::add-mask::$(terraform output -raw public_ip)"
+
+      - name: Wait for SSM and cloud-init
+        if: inputs.mode == 'rehearse'
+        run: |
+          start=$SECONDS
+          until [ "$(aws ssm describe-instance-information --filters "Key=InstanceIds,Values=$INSTANCE_ID" \
+                     --query 'InstanceInformationList[0].PingStatus' --output text)" = Online ]; do
+            (( SECONDS - start > 600 )) && { echo "SSM never came online"; exit 1; }; sleep 10
+          done
+          until ./scripts/ssm-run.sh "$INSTANCE_ID" 'test -f /var/lib/cloud/instance/lantern-ready' > /dev/null 2>&1; do
+            (( SECONDS - start > 900 )) && { echo "cloud-init did not finish"; exit 1; }; sleep 10
+          done
+          echo "READY_SECONDS=$(( SECONDS - start ))" >> "$GITHUB_ENV"
+          ./scripts/ssm-run.sh "$INSTANCE_ID" 'systemctl is-active wg-quick@wg0 lantern-app amazon-cloudwatch-agent; wg show wg0 listen-port'
+
+      - name: "VPN: join WireGuard from the runner"
+        if: inputs.mode == 'rehearse'
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq wireguard-tools > /dev/null
+          umask 077
+          wg genkey > /tmp/client.key; client_pub=$(wg pubkey < /tmp/client.key)
+          server_pub=$(./scripts/ssm-run.sh "$INSTANCE_ID" 'cat /etc/wireguard/server.pub' | tr -d '[:space:]')
+          # The peer is added at runtime only; nothing about this client is written to the instance's disk.
+          ./scripts/ssm-run.sh "$INSTANCE_ID" "wg set wg0 peer $client_pub allowed-ips 10.66.0.2/32" > /dev/null
+          printf '[Interface]\nAddress = 10.66.0.2/24\nPostUp = wg set %%i private-key /tmp/client.key\n\n[Peer]\nPublicKey = %s\nEndpoint = %s:51820\nAllowedIPs = 10.66.0.0/24\nPersistentKeepalive = 15\n' \
+            "$server_pub" "$PUBLIC_IP" | sudo tee /etc/wireguard/wg0.conf > /dev/null
+          sudo wg-quick up wg0
+          for _ in $(seq 1 20); do curl -fsS -m 3 http://10.66.0.1:8080/health && break; sleep 3; done
+          echo
+
+      - name: "Checks: tunnel only, no SSH, IMDSv2, S3 guardrails"
+        if: inputs.mode == 'rehearse'
+        run: |
+          set +e
+          via_vpn=$(curl -s -o /dev/null -w '%{http_code}' -m 5 http://10.66.0.1:8080/health)
+          public_app=$(curl -s -o /dev/null -w '%{http_code}' -m 5 "http://$PUBLIC_IP:8080/health"); public_app=${public_app:-000}
+          timeout 5 bash -c "</dev/tcp/$PUBLIC_IP/22" 2>/dev/null; ssh_open=$?
+          imds_v1=$(./scripts/ssm-run.sh "$INSTANCE_ID" \
+            "curl -s -o /dev/null -w '%{http_code}' http://169.254.169.254/latest/meta-data/instance-id" | tail -1)
+          aws s3api put-object --bucket "$BUCKET" --key backups/unencrypted-probe --body /etc/hostname \
+            --server-side-encryption AES256 > /dev/null 2>reports/s3-sse-probe.err; sse_s3_upload=$?
+          aws s3 ls "s3://$BUCKET/" --endpoint-url "http://s3.$AWS_REGION.amazonaws.com" > /dev/null 2>reports/s3-tls-probe.err; plain_http=$?
+          pab=$(aws s3api get-public-access-block --bucket "$BUCKET" \
+            --query 'PublicAccessBlockConfiguration.[BlockPublicAcls,IgnorePublicAcls,BlockPublicPolicy,RestrictPublicBuckets]' --output text)
+          set -e
+          python3 - "$via_vpn" "$public_app" "$ssh_open" "$imds_v1" "$sse_s3_upload" "$plain_http" "$pab" <<'PY' | tee reports/checks.json
+          import json, sys
+          vpn, pub, ssh, imds, sse, http, pab = sys.argv[1:]
+          checks = {
+              "app_via_vpn_http_200": vpn == "200",
+              "app_on_public_ip_unreachable": pub == "000",
+              "ssh_port_closed": ssh != "0",
+              "imdsv1_refused_401": imds.strip() == "401",
+              "upload_without_kms_denied": sse != "0",
+              "plain_http_to_bucket_denied": http != "0",
+              "public_access_block_all_true": pab.split() == ["True"] * 4,
+          }
+          print(json.dumps(checks, indent=1))
+          sys.exit(0 if all(checks.values()) else 1)
+          PY
+
+      - name: "CloudWatch: metrics and logs arrive, app alarm settles at OK"
+        if: inputs.mode == 'rehearse'
+        run: |
+          start=$SECONDS
+          until [ "$(aws cloudwatch describe-alarms --alarm-names "$ALARM_APP_DOWN" \
+                     --query 'MetricAlarms[0].StateValue' --output text)" = OK ]; do
+            (( SECONDS - start > 600 )) && { echo "app alarm never reached OK"; exit 1; }; sleep 15
+          done
+          echo "ALARM_OK_SECONDS=$(( SECONDS - start ))" >> "$GITHUB_ENV"
+          end=$(date -u +%FT%TZ); begin=$(date -u -d '-15 min' +%FT%TZ)
+          mem=$(aws cloudwatch get-metric-statistics --namespace Lantern --metric-name mem_used_percent \
+            --dimensions Name=InstanceId,Value="$INSTANCE_ID" --start-time "$begin" --end-time "$end" \
+            --period 60 --statistics Average --query 'length(Datapoints)' --output text)
+          logs=$(aws logs filter-log-events --log-group-name "$APP_LOG_GROUP" --filter-pattern '"GET /health"' \
+            --query 'length(events)' --output text)
+          echo "{\"mem_datapoints_15min\": $mem, \"app_log_health_requests\": $logs}" | tee reports/cloudwatch.json
+          test "$mem" -ge 1 && test "$logs" -ge 1
+
+      - name: "Drill: stop the app, measure the alarm both ways"
+        if: inputs.mode == 'rehearse'
+        run: |
+          state() { aws cloudwatch describe-alarms --alarm-names "$ALARM_APP_DOWN" --query 'MetricAlarms[0].StateValue' --output text; }
+          ./scripts/ssm-run.sh "$INSTANCE_ID" 'systemctl stop lantern-app' > /dev/null
+          t0=$SECONDS
+          until [ "$(state)" = ALARM ]; do (( SECONDS - t0 > 600 )) && exit 1; sleep 5; done
+          to_alarm=$(( SECONDS - t0 ))
+          vpn_during=$(curl -s -o /dev/null -w '%{http_code}' -m 5 http://10.66.0.1:8080/health || true)
+          ./scripts/ssm-run.sh "$INSTANCE_ID" 'systemctl start lantern-app' > /dev/null
+          t1=$SECONDS
+          until [ "$(state)" = OK ]; do (( SECONDS - t1 > 600 )) && exit 1; sleep 5; done
+          to_ok=$(( SECONDS - t1 ))
+          aws cloudwatch describe-alarm-history --alarm-name "$ALARM_APP_DOWN" --history-item-type StateUpdate \
+            --max-records 4 --query 'AlarmHistoryItems[].[Timestamp,HistorySummary]' --output text | tee reports/alarm-history.txt
+          echo "{\"app_stopped_to_alarm_s\": $to_alarm, \"app_started_to_ok_s\": $to_ok, \"health_while_down\": \"${vpn_during:-000}\"}" \
+            | tee reports/drill.json
+
+      - name: "S3: back up, wipe, restore, compare"
+        if: inputs.mode == 'rehearse'
+        run: |
+          ./scripts/ssm-run.sh "$INSTANCE_ID" 'systemctl start lantern-backup.service && tail -1 /var/log/lantern/app.log'
+          # shellcheck disable=SC2016 # JMESPath backticks are meant to stay literal
+          key=$(aws s3api list-objects-v2 --bucket "$BUCKET" --prefix backups/ \
+            --query 'sort_by(Contents,&LastModified)[?ends_with(Key, `data.tar.gz`)] | [-1].Key' --output text)
+          sse=$(aws s3api head-object --bucket "$BUCKET" --key "$key" --query ServerSideEncryption --output text)
+          prefix=${key%/data.tar.gz}
+          # Restore on the instance into a scratch directory, verify the manifest checksum, compare every file.
+          out=$(./scripts/ssm-run.sh "$INSTANCE_ID" "set -e; d=\$(mktemp -d); cd \$d
+            aws s3 cp s3://$BUCKET/$prefix/data.tar.gz . --only-show-errors
+            aws s3 cp s3://$BUCKET/$prefix/manifest.json . --only-show-errors
+            want=\$(python3 -c 'import json; print(json.load(open(\"manifest.json\"))[\"sha256\"])')
+            got=\$(sha256sum data.tar.gz | cut -d' ' -f1)
+            [ \"\$want\" = \"\$got\" ] && echo checksum=match || { echo checksum=MISMATCH; exit 1; }
+            tar -xzf data.tar.gz
+            diff -r lantern /var/lib/lantern > /dev/null && echo files=identical || echo files=DIFFER")
+          echo "$out"
+          versions=$(aws s3api list-object-versions --bucket "$BUCKET" --prefix backups/ --query 'length(Versions)' --output text)
+          echo "{\"object_encryption\": \"$sse\", \"checksum_match\": $(grep -q 'checksum=match' <<<"$out" && echo true || echo false), \"files_identical\": $(grep -q 'files=identical' <<<"$out" && echo true || echo false), \"object_versions\": $versions}" \
+            | tee reports/backup.json
+          test "$sse" = aws:kms && grep -q 'files=identical' <<<"$out"
+
+      - name: "VPC flow logs: the probes above were rejected and logged"
+        if: inputs.mode == 'rehearse'
+        run: |
+          # Best effort: delivery takes a few minutes; recorded, not gated.
+          for _ in $(seq 1 12); do
+            n=$(aws logs filter-log-events --log-group-name /lantern/lantern/vpc-rejects --filter-pattern REJECT \
+              --query 'length(events)' --output text 2>/dev/null || echo 0)
+            [ "$n" -gt 0 ] && break; sleep 20
+          done
+          echo "{\"rejected_flow_records\": $n}" | tee reports/flowlogs.json
+
+      - name: Diagnostics on failure
+        if: failure() && inputs.mode == 'rehearse' && env.INSTANCE_ID != ''
+        run: |
+          ./scripts/ssm-run.sh "$INSTANCE_ID" 'tail -40 /var/log/cloud-init-output.log; systemctl --no-pager status lantern-app wg-quick@wg0 amazon-cloudwatch-agent | tail -40; tail -20 /var/log/lantern/app.log' || true
+          sudo wg show || true
+
+      # A fresh session for the teardown, in case the first one is near its limit.
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        if: always()
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: lantern-destroy-${{ github.run_id }}
+          mask-aws-account-id: true
+
+      - name: Destroy and check for leftovers
+        if: always()
+        working-directory: ${{ env.TF_DIR }}
+        run: |
+          sudo wg-quick down wg0 2>/dev/null || true
+          export TF_VAR_vpn_client_cidrs="${TF_VAR_vpn_client_cidrs:-[\"127.0.0.1/32\"]}" TF_VAR_expires_at="${TF_VAR_expires_at:-$(date -u +%F)}"
+          lock=""; [ "${{ inputs.mode }}" = destroy-only ] && lock="-lock=false"
+          start=$SECONDS
+          terraform destroy -input=false -auto-approve -no-color $lock > ../reports/terraform-destroy.log || true
+          echo "DESTROY_SECONDS=$(( SECONDS - start ))" >> "$GITHUB_ENV"
+          tail -1 ../reports/terraform-destroy.log
+          left=$(terraform state list 2>/dev/null | wc -l)
+          # Ask each service directly for anything with the project tag, from any run.
+          p="Name=tag:Project,Values=lantern"
+          instances=$(aws ec2 describe-instances --filters "$p" Name=instance-state-name,Values=pending,running,stopping,stopped \
+            --query 'length(Reservations)' --output text)
+          vpcs=$(aws ec2 describe-vpcs --filters "$p" --query 'length(Vpcs)' --output text)
+          volumes=$(aws ec2 describe-volumes --filters "$p" --query 'length(Volumes)' --output text)
+          buckets=$(aws s3api list-buckets --query "length(Buckets[?starts_with(Name, 'lantern-backups-')])" --output text)
+          loggroups=$(aws logs describe-log-groups --log-group-name-prefix /lantern/ --query 'length(logGroups)' --output text)
+          alarms=$(aws cloudwatch describe-alarms --alarm-name-prefix lantern- --query 'length(MetricAlarms)' --output text)
+          roles=$(aws iam list-roles --query "length(Roles[?starts_with(RoleName, 'lantern-')])" --output text)
+          echo "{\"terraform_state_resources\": $left, \"instances\": $instances, \"vpcs\": $vpcs, \"volumes\": $volumes, \"buckets\": $buckets, \"log_groups\": $loggroups, \"alarms\": $alarms, \"iam_roles\": $roles}" \
+            | tee ../reports/residual.json
+          if [ "${{ inputs.mode }}" = destroy-only ] && [ "$left" = 0 ]; then
+            aws s3 rm "s3://${{ vars.TF_STATE_BUCKET }}/lantern/terraform.tfstate.tflock" || true
+          fi
+          test "$((left + instances + vpcs + volumes + buckets + loggroups + alarms + roles))" = 0
+
+      - name: Summary
+        if: always()
+        run: |
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json, os
+          def load(p):
+              try:
+                  return json.load(open(p))
+              except Exception:
+                  return None
+          e = os.environ.get
+          print("### Lantern rehearsal (EC2 + WireGuard + CloudWatch + S3)")
+          print(f"- apply {e('APPLY_SECONDS', '?')} s; SSM online and cloud-init done after {e('READY_SECONDS', '?')} s")
+          if c := load("reports/checks.json"):
+              print("- checks: " + ", ".join(f"{k} {'PASS' if v else 'FAIL'}" for k, v in c.items()))
+          if w := load("reports/cloudwatch.json"):
+              print(f"- CloudWatch: app alarm OK after {e('ALARM_OK_SECONDS', '?')} s; {w['mem_datapoints_15min']} memory datapoints; "
+                    f"{w['app_log_health_requests']} app log lines with health requests")
+          if d := load("reports/drill.json"):
+              print(f"- outage drill: app stopped → alarm ALARM in {d['app_stopped_to_alarm_s']} s; restarted → OK in "
+                    f"{d['app_started_to_ok_s']} s; health while down: HTTP {d['health_while_down']}")
+          if b := load("reports/backup.json"):
+              print(f"- S3 backup/restore: encryption {b['object_encryption']}, checksum match {b['checksum_match']}, "
+                    f"files identical {b['files_identical']}, versions {b['object_versions']}")
+          if f := load("reports/flowlogs.json"):
+              print(f"- VPC flow logs: {f['rejected_flow_records']} REJECT records")
+          if z := load("reports/residual.json"):
+              print(f"- destroy {e('DESTROY_SECONDS', '?')} s; leftovers {z}")
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: lantern-rehearsal
+          path: |
+            reports/
+            !reports/terraform-*.log
+          retention-days: 30

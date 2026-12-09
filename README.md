@@ -30,7 +30,7 @@ their alternatives and costs, a Well-Architected checklist, and how each require
 - 137 rejected probes in the VPC flow logs.
 - Destroy: 33 resources removed, 0 leftovers across EC2, VPC, EBS, S3, Logs, alarms and IAM.
 
-Each item is in [evidence/index.json](evidence/index.json) with its limitations.
+Each item is in [evidence/index.json](evidence/index.json) with its limitations. The two failed runs before it, and what each one changed, are in [docs/rehearsal-log.md](docs/rehearsal-log.md).
 
 ## Layout
 

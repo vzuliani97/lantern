@@ -24,7 +24,7 @@ their alternatives and costs, a Well-Architected checklist, and how each require
 
 ## Latest result (2026-12-09, [run 48322922202](https://github.com/vzuliani97/lantern/actions/runs/48322922202))
 
-- Apply to ready in about 2 minutes; every check above passed.
+- Terraform apply 61 s, instance ready 11 s later; every check above passed.
 - Outage drill: app stopped → alarm in 118 s; app started → OK in 118 s (60 s period, 2 evaluations).
 - Backup: SSE-KMS object, checksum match, restored files identical.
 - 137 rejected probes in the VPC flow logs.

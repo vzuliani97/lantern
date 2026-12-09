@@ -206,7 +206,7 @@ jobs:
           # Best effort: delivery takes a few minutes; recorded, not gated.
           for _ in $(seq 1 12); do
             n=$(aws logs filter-log-events --log-group-name /lantern/lantern/vpc-rejects --filter-pattern REJECT \
-              --query 'length(events)' --output text 2>/dev/null || echo 0)
+              --query 'length(events)' --output text 2>/dev/null | awk '{s+=$1} END {print s+0}')
             [ "$n" -gt 0 ] && break; sleep 20
           done
           echo "{\"rejected_flow_records\": $n}" | tee reports/flowlogs.json

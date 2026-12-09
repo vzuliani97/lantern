@@ -23,7 +23,7 @@ never came up.
 and then ran `wg-quick` with `sudo`. `wg` opening that file from the world-writable, sticky `/tmp` was refused.
 
 **Change.** The key is now generated straight into `/etc/wireguard/client.key` through `sudo tee`, in a 700 directory
-owned by root, which is where WireGuard expects keys anyway. Commit `5ba2b57`.
+owned by root, which is where WireGuard expects keys anyway. Commit `4d84c37`.
 
 **Lesson.** Keep secrets out of shared temporary directories even on a throwaway runner; put them where the consuming
 tool's own permission model expects them.
@@ -37,7 +37,7 @@ query to each page, so the count came back as one number per page. The logs had 
 wrong, not the system. The same pattern was in the flow-log step.
 
 **Change.** Both counts are summed across pages, and the log check retries for up to two minutes while ingestion
-catches up. Commits `3dea608`, `407e7f1`. The run that would have used the half-fixed workflow was cancelled before
+catches up. Commits `5eb44be`, `4a12578`. The run that would have used the half-fixed workflow was cancelled before
 approval rather than spend a rehearsal on a known bug.
 
 **Lesson.** When a test talks to a paginated API, count the way the API pages, and make the test fail with the raw

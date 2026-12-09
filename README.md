@@ -8,6 +8,11 @@ dashboard, and backed up to **S3** with versioning, KMS, a lifecycle policy and 
 **Terraform**, and one workflow run builds it, tests it, runs an outage drill and destroys it. Personal portfolio
 project.
 
+**Run it:** locally, `pytest` and `terraform -chdir=terraform init -backend=false && terraform -chdir=terraform validate`.
+The full build, attack, drill and teardown is [`rehearsal.yml`](.github/workflows/rehearsal.yml), run by hand against
+the sandbox account.
+Latest result: [below](#latest-result-2026-12-09-run-48322922202).
+
 **Read first:** [docs/architecture.md](docs/architecture.md) covers the requirements, the design, the decisions with
 their alternatives and costs, a Well-Architected checklist, and how each requirement is tested.
 

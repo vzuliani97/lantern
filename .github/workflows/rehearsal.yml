@@ -95,11 +95,11 @@ jobs:
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq wireguard-tools > /dev/null
           umask 077
-          wg genkey > /tmp/client.key; client_pub=$(wg pubkey < /tmp/client.key)
+          sudo install -d -m 700 /etc/wireguard; wg genkey | sudo tee /etc/wireguard/client.key > /dev/null; sudo chmod 600 /etc/wireguard/client.key; client_pub=$(sudo cat /etc/wireguard/client.key | wg pubkey)
           server_pub=$(./scripts/ssm-run.sh "$INSTANCE_ID" 'cat /etc/wireguard/server.pub' | tr -d '[:space:]')
           # The peer is added at runtime only; nothing about this client is written to the instance's disk.
           ./scripts/ssm-run.sh "$INSTANCE_ID" "wg set wg0 peer $client_pub allowed-ips 10.66.0.2/32" > /dev/null
-          printf '[Interface]\nAddress = 10.66.0.2/24\nPostUp = wg set %%i private-key /tmp/client.key\n\n[Peer]\nPublicKey = %s\nEndpoint = %s:51820\nAllowedIPs = 10.66.0.0/24\nPersistentKeepalive = 15\n' \
+          printf '[Interface]\nAddress = 10.66.0.2/24\nPostUp = wg set %%i private-key /etc/wireguard/client.key\n\n[Peer]\nPublicKey = %s\nEndpoint = %s:51820\nAllowedIPs = 10.66.0.0/24\nPersistentKeepalive = 15\n' \
             "$server_pub" "$PUBLIC_IP" | sudo tee /etc/wireguard/wg0.conf > /dev/null
           sudo wg-quick up wg0
           for _ in $(seq 1 20); do curl -fsS -m 3 http://10.66.0.1:8080/health && break; sleep 3; done
